@@ -1,0 +1,22 @@
+services:
+  api:
+    build: ./apps/api
+    environment:
+      TRADEBOT_SECURE_COOKIES: "${TRADEBOT_SECURE_COOKIES:-0}"
+      TRADEBOT_COMPANION_INSTALLS: "${TRADEBOT_COMPANION_INSTALLS:-}"
+    volumes:
+      - research-data:/var/lib/tradebot
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  web:
+    build: ./apps/web
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  research-data:

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.tradebot-data/
+.env
+.env.local
+node_modules/
+.next/
+out/
+playwright-report/
+test-results/
+*.tsbuildinfo
+[Bb]in/
+[Oo]bj/
+*.algo
