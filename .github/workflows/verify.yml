@@ -1,0 +1,49 @@
+name: Verify TradeBot
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: apps/api
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/requirements*.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: python -m pip install -r apps/api/requirements-dev.txt
+      - run: python -m unittest discover -s tests -v
+      - run: npm ci
+        working-directory: apps/web
+      - run: npm test
+        working-directory: apps/web
+      - run: npm run typecheck
+        working-directory: apps/web
+      - run: npm run build
+        working-directory: apps/web
+  ctrader:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Compile the visual companion
+        run: dotnet build integrations/ctrader/TradeBotVisual/Plugin/TradeBotVisual.csproj --configuration Release --output dist/ctrader
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TradeBotVisual-cTrader
+          path: dist/ctrader/TradeBotVisual.algo
+          if-no-files-found: error

@@ -1,0 +1,121 @@
+//@version=6
+indicator("TradeBot Visual Research", overlay = true)
+
+groupMode = "Display source"
+mode = input.string("Local rules", "Mode", options = ["Local rules", "Manual levels"], group = groupMode)
+showEma = input.bool(true, "Show local EMA pair", group = groupMode)
+
+groupLocal = "Local research rules"
+fastLength = input.int(20, "Fast EMA length", minval = 2, maxval = 500, group = groupLocal)
+slowLength = input.int(50, "Slow EMA length", minval = 3, maxval = 500, group = groupLocal)
+rsiLength = input.int(14, "RSI length", minval = 2, maxval = 100, group = groupLocal)
+atrLength = input.int(14, "ATR length", minval = 2, maxval = 100, group = groupLocal)
+atrMultiple = input.float(1.5, "ATR stop factor", minval = 0.1, group = groupLocal)
+validBars = input.int(12, "Valid bars", minval = 1, maxval = 500, group = groupLocal)
+
+groupManual = "Manual import from companion"
+manualSymbol = input.symbol("", "Exact exchange and ticker (required)", group = groupManual)
+manualTimeframe = input.timeframe("60", "Required chart interval", group = groupManual)
+manualDirection = input.string("BUY", "Level direction", options = ["BUY", "SELL"], group = groupManual)
+manualStart = input.time(0, "Generated time (required)", group = groupManual)
+manualEnd = input.time(0, "Expiry time (required)", group = groupManual)
+manualEntry = input.float(0, "Entry", minval = 0, group = groupManual)
+manualStop = input.float(0, "Stop", minval = 0, group = groupManual)
+manualTp1 = input.float(0, "TP1", minval = 0, group = groupManual)
+manualTp2 = input.float(0, "TP2 (zero to omit)", minval = 0, group = groupManual)
+manualTp3 = input.float(0, "TP3 (zero to omit)", minval = 0, group = groupManual)
+
+onTick(float price) =>
+    price > 0 and math.abs(price - math.round_to_mintick(price)) < syminfo.mintick * 0.00001
+
+fast = ta.ema(close, fastLength)
+slow = ta.ema(close, slowLength)
+rsi = ta.rsi(close, rsiLength)
+atr = ta.atr(atrLength)
+crossUp = ta.crossover(fast, slow)
+crossDown = ta.crossunder(fast, slow)
+local = mode == "Local rules"
+ready = local and chart.is_standard and barstate.isconfirmed and fastLength < slowLength and bar_index >= slowLength and not na(rsi) and not na(atr)
+
+var float entry = na
+var float stop = na
+var float tp1 = na
+var float tp2 = na
+var float tp3 = na
+var int direction = 0
+var int setupBar = na
+
+// The chart displays local visual hypotheses. No orders or broker actions.
+longCandidate = ready and crossUp and rsi >= 50
+shortCandidate = ready and crossDown and rsi <= 50
+localDistance = math.max(1, math.ceil(atr * atrMultiple / syminfo.mintick)) * syminfo.mintick
+localEntry = math.round_to_mintick(close)
+longSetup = longCandidate and localEntry - localDistance > 0
+shortSetup = shortCandidate and localEntry - 3 * localDistance > 0
+
+if local and barstate.isconfirmed and not na(setupBar) and bar_index > setupBar
+    expired = bar_index - setupBar >= validBars
+    hitStop = direction == 1 ? low <= stop : high >= stop
+    hitTarget = direction == 1 ? high >= tp3 : low <= tp3
+    if expired or hitStop or hitTarget
+        entry := na
+        stop := na
+        tp1 := na
+        tp2 := na
+        tp3 := na
+        direction := 0
+        setupBar := na
+
+if longSetup or shortSetup
+    direction := longSetup ? 1 : -1
+    entry := localEntry
+    stop := math.round_to_mintick(entry - direction * localDistance)
+    tp1 := math.round_to_mintick(entry + direction * localDistance)
+    tp2 := math.round_to_mintick(entry + direction * 2 * localDistance)
+    tp3 := math.round_to_mintick(entry + direction * 3 * localDistance)
+    setupBar := bar_index
+
+manualIdentity = manualSymbol != "" and ticker.standard(syminfo.tickerid) == ticker.standard(manualSymbol) and timeframe.period == manualTimeframe
+manualTime = manualStart > 0 and manualStart <= timenow and timenow < manualEnd and time < manualEnd
+manualTick = onTick(manualEntry) and onTick(manualStop) and onTick(manualTp1) and (manualTp2 == 0 or onTick(manualTp2)) and (manualTp3 == 0 or onTick(manualTp3))
+orderedBuy = manualStop < manualEntry and manualEntry < manualTp1 and (manualTp2 == 0 or manualTp2 >= manualTp1) and (manualTp3 == 0 or (manualTp2 > 0 and manualTp3 >= manualTp2))
+orderedSell = manualStop > manualEntry and manualEntry > manualTp1 and (manualTp2 == 0 or manualTp2 <= manualTp1) and (manualTp3 == 0 or (manualTp2 > 0 and manualTp3 <= manualTp2))
+showManual = not local and chart.is_standard and manualIdentity and manualTime and manualTick and (manualDirection == "BUY" ? orderedBuy : orderedSell)
+
+plot(showEma and local ? fast : na, "Local fast EMA", color.aqua)
+plot(showEma and local ? slow : na, "Local slow EMA", color.orange)
+plot(local ? rsi : na, "Local RSI", display = display.data_window)
+plot(local ? atr : na, "Local ATR", display = display.data_window)
+plot(local ? entry : na, "Local Entry", color.blue, 2, plot.style_linebr)
+plot(local ? stop : na, "Local Stop", color.red, 2, plot.style_linebr)
+plot(local ? tp1 : na, "Local TP1", color.lime, 2, plot.style_linebr)
+plot(local ? tp2 : na, "Local TP2", color.green, 1, plot.style_linebr)
+plot(local ? tp3 : na, "Local TP3", color.teal, 1, plot.style_linebr)
+plotshape(longSetup, title = "Local bullish setup", style = shape.labelup, location = location.belowbar, text = "Local +", color = color.teal, textcolor = color.white)
+plotshape(shortSetup, title = "Local bearish setup", style = shape.labeldown, location = location.abovebar, text = "Local −", color = color.maroon, textcolor = color.white)
+
+var table status = table.new(position.top_right, 1, 1)
+var line entryLine = na
+var line stopLine = na
+var line tp1Line = na
+var line tp2Line = na
+var line tp3Line = na
+
+manualLine(line previous, float level, color lineColor, int lineWidth) =>
+    line.delete(previous)
+    if showManual and level > 0
+        line.new(manualStart, level, manualEnd, level, xloc = xloc.bar_time, color = lineColor, width = lineWidth)
+    else
+        na
+
+if barstate.islast
+    entryLine := manualLine(entryLine, manualEntry, color.blue, 2)
+    stopLine := manualLine(stopLine, manualStop, color.red, 2)
+    tp1Line := manualLine(tp1Line, manualTp1, color.lime, 2)
+    tp2Line := manualLine(tp2Line, manualTp2, color.green, 1)
+    tp3Line := manualLine(tp3Line, manualTp3, color.teal, 1)
+    caption = local ? "Pine local research" : showManual ? "Manually entered levels" : "Manual levels inactive · check symbol, interval, ticks and expiry"
+    table.cell(status, 0, 0, caption, bgcolor = color.new(color.black, 10), text_color = color.white)
+
+alertcondition(longSetup, "Local bullish visual setup", "Local bullish research setup on {{exchange}}:{{ticker}} {{interval}}.")
+alertcondition(shortSetup, "Local bearish visual setup", "Local bearish research setup on {{exchange}}:{{ticker}} {{interval}}.")
