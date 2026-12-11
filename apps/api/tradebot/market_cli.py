@@ -4,11 +4,13 @@ import argparse
 import asyncio
 import csv
 import json
+import os
 from pathlib import Path
 import sys
 import time
 
 from .market import ADJUSTMENTS, ASSET_CLASSES, TIMEFRAMES, MarketStore, timeframe_seconds, timestamp
+from .gold_archive import OandaGold, gold_backfill, gold_window
 from .market_providers import BinancePublic, DexScreenerPublic, ProviderUnavailable, backfill, default_backfill_window
 
 
@@ -60,6 +62,11 @@ def _parser():
     pairs = sub.add_parser("dex-pairs", help="Inspect public pair discovery by chain and token address")
     pairs.add_argument("chain")
     pairs.add_argument("contract")
+    gold = sub.add_parser("gold-backfill", help="Download closed OANDA XAU/USD candles to SQLite")
+    gold.add_argument("--start", help="UTC timestamp, defaults to ten calendar years ago")
+    gold.add_argument("--end", help="UTC timestamp, defaults to now")
+    gold.add_argument("--timeframe", choices=TIMEFRAMES, action="append", help="Defaults to all five timeframes")
+    gold.add_argument("--recheck", action="store_true", help="Request the full date range again")
     return parser
 
 
@@ -90,6 +97,13 @@ def _run(args):
     if args.command == "dex-pairs":
         return DexScreenerPublic().token_pairs(args.chain, args.contract)
     store = MarketStore(args.db)
+    if args.command == "gold-backfill":
+        provider = OandaGold(os.environ.get("TRADEBOT_OANDA_TOKEN", "").strip(),
+                             os.environ.get("TRADEBOT_OANDA_ENVIRONMENT", "practice"))
+        start, end = gold_window(args.start, args.end)
+        return gold_backfill(store, provider, start=start, end=end, timeframes=args.timeframe or TIMEFRAMES,
+                             resume=not args.recheck,
+                             progress=lambda page: print(json.dumps(page), file=sys.stderr, flush=True))
     if args.command == "register":
         return store.register_instrument(**{key: value for key, value in vars(args).items() if key not in {"command", "db"}})
     if args.command == "coverage":

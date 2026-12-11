@@ -1,5 +1,7 @@
 """TradeBot's local research, visual presets and simulated trading API."""
 
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import hashlib
 import json
 import os
@@ -29,7 +31,10 @@ from .contracts import (
     Window,
 )
 from .hosts import CompanionRegistry, capability_matrix
+from .gold_archive import is_gold_archive
+from .live_market import LICENSE as LIVE_LICENSE, TwelveData
 from .market import MarketStore
+from .market_providers import ProviderUnavailable
 from .paper import PaperError, PaperStore
 from .state import SESSION_COOKIE, SESSION_SECONDS, State
 
@@ -42,7 +47,22 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
     paper = PaperStore(root / "paper.sqlite3")
     companion = CompanionRegistry.from_env()
     secure_cookies = os.environ.get("TRADEBOT_SECURE_COOKIES") == "1"
-    app = FastAPI(title="TradeBot AI", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
+    live = TwelveData(os.environ.get("TRADEBOT_TWELVE_DATA_KEY", "").strip())
+    real_only = live.enabled or os.environ.get("TRADEBOT_REAL_DATA_ONLY") == "1"
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        stream_task = asyncio.create_task(live.stream()) if live.enabled else None
+        try:
+            yield
+        finally:
+            if stream_task is not None:
+                stream_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await stream_task
+
+    app = FastAPI(title="TradeBot AI", version="0.1.0", docs_url="/api/docs",
+                  openapi_url="/api/openapi.json", lifespan=lifespan)
     api = APIRouter(prefix="/api")
 
     @app.middleware("http")
@@ -68,6 +88,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
     def paper_error(request: Request, exc: PaperError):
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
+    @app.exception_handler(ProviderUnavailable)
+    def provider_error(request: Request, exc: ProviderUnavailable):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
+
     def cutoff(as_of):
         now = int(time.time())
         if as_of is not None and as_of > now:
@@ -75,8 +99,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         return as_of if as_of is not None else now
 
     def instrument_for(instrument_id):
+        if real_only and instrument_id in live.instruments:
+            return live.instruments[instrument_id]
         entry = next((item for item in market.instruments() if item["id"] == instrument_id), None)
-        if entry is None:
+        if entry is None or real_only and entry["synthetic"]:
             raise HTTPException(404, "Unknown instrument")
         return entry
 
@@ -85,7 +111,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise HTTPException(422, "Timeframe is unavailable for this instrument")
 
     def get_bars(instrument_id, timeframe, as_of, *, limit=None):
-        check_timeframe(instrument_for(instrument_id), timeframe)
+        instrument = instrument_for(instrument_id)
+        check_timeframe(instrument, timeframe)
+        if instrument.get("live_feed"):
+            return live.bars(instrument, timeframe, as_of=cutoff(as_of), limit=limit)
         return market.bars(instrument_id, timeframe, as_of=cutoff(as_of), limit=limit)
 
     def settings_for(owner):
@@ -98,7 +127,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         if not requested:
             raise HTTPException(422, "Timeframe is unavailable or disabled in signal settings")
         bars_by_timeframe = {
-            frame: market.bars(instrument["id"], frame, as_of=now) for frame in requested
+            frame: get_bars(instrument["id"], frame, now) for frame in requested
         }
         try:
             return research.plan_signal(
@@ -135,7 +164,17 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
 
     @api.get("/instruments")
     def instruments():
-        return market.instruments()
+        stored = [{**item, "training_archive": True} if is_gold_archive(item) else item
+                  for item in market.instruments()]
+        if not real_only:
+            return stored
+        return [*live.instruments.values(), *(item for item in stored if not item["synthetic"] and item["timeframes"])]
+
+    @api.get("/quote")
+    def quote(instrument_id: Id):
+        if not instrument_for(instrument_id).get("live_feed"):
+            raise HTTPException(404, "Instrument has no live price feed")
+        return live.quote(instrument_id)
 
     @api.get("/bars")
     def bars(
@@ -143,6 +182,14 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=50000)] = 10000,
     ):
         values = get_bars(instrument_id, timeframe, as_of, limit=limit)
+        instrument = instrument_for(instrument_id)
+        if instrument.get("live_feed"):
+            return {"bars": values, "coverage": {
+                "source": instrument["source"], "synthetic": False, "license": LIVE_LICENSE,
+                "calendar": instrument["calendar"], "session_status": "UNKNOWN",
+                "count": len(values), "available_start": values[0]["time"] if values else None,
+                "available_end": values[-1]["time"] if values else None, "gaps": None,
+            }}
         coverage = market.coverage(instrument_id, timeframe)
         if as_of is not None:
             # At a replay cutoff, omit the full dataset's end, gaps and future counts.
@@ -332,6 +379,8 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
     @api.post("/models/experiments", status_code=201)
     def train(body: Window, owner: Annotated[str, Depends(browser_session)]):
         instrument = instrument_for(body.instrument_id)
+        if (real_only or not instrument["synthetic"]) and not is_gold_archive(instrument):
+            raise HTTPException(422, "Model training requires the stored XAU/USD gold archive")
         values = get_bars(body.instrument_id, body.timeframe, body.as_of)
         try:
             result = research.train_walk_forward(

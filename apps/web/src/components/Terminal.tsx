@@ -6,7 +6,7 @@ import type { LucideIcon } from "lucide-react";
 import MarketChart from "./MarketChart";
 import { CompanionPanel, DataCoverage, ErrorText, PaperLedger, PaperTicket, ResearchPanel, SettingsPanel, SignalDesk } from "./Panels";
 import { api, displayTime, endpoint, post } from "@/lib/contracts";
-import type { Anchor, Bars, ChartSetup, ChartStyle, Drawing, DrawingTool, Indicator, IndicatorChoice, IndicatorParameters, IndicatorSeries, Instrument, PriceScale, Settings, Signal, WalletDetails, Workspace } from "@/lib/contracts";
+import type { Anchor, Bars, ChartSetup, ChartStyle, Drawing, DrawingTool, Indicator, IndicatorChoice, IndicatorParameters, IndicatorSeries, Instrument, MarketQuote, PriceScale, Settings, Signal, WalletDetails, Workspace } from "@/lib/contracts";
 import { translator } from "@/lib/locale";
 import type { Locale, Message, Translator } from "@/lib/locale";
 import { LOCALE_KEY, STORAGE_KEY, canApplySignal, changeLayout, configureSignal, defaults, restore, serialize, visibleBars } from "@/lib/workspace";
@@ -97,6 +97,7 @@ export default function Terminal() {
   const [locale, setLocale] = useState<Locale>("en");
   const t = useMemo(() => translator(locale), [locale]);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
+  const [marketQuote, setMarketQuote] = useState<MarketQuote | null>(null);
   const [catalog, setCatalog] = useState<Indicator[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -130,6 +131,7 @@ export default function Terminal() {
   const previous = useRef({ bars, refresh });
   const current = workspace.charts[workspace.active];
   const instrument = instruments.find(({ id }) => id === current.instrumentId);
+  const liveInstrumentId = instrument?.live_feed ? instrument.id : undefined;
   const activeKey = marketKey(current.instrumentId, current.timeframe);
   const activeBars = bars[activeKey];
   const total = activeBars?.bars.length ?? 0;
@@ -181,6 +183,34 @@ export default function Terminal() {
   useEffect(() => {
     previous.current.bars = bars;
   }, [bars]);
+
+  useEffect(() => {
+    if (!liveInstrumentId || replaying) return;
+    const request = new AbortController();
+    async function refreshQuote() {
+      try {
+        const value = await api<MarketQuote>(endpoint("/quote", { instrument_id: liveInstrumentId }), { signal: request.signal });
+        if (!request.signal.aborted) setMarketQuote(value);
+      } catch {
+        if (!request.signal.aborted) {
+          setMarketQuote((prior) => prior && prior.instrument_id === liveInstrumentId
+            ? { ...prior, status: "stale" } : null);
+        }
+      }
+    }
+    void refreshQuote();
+    const timer = setInterval(() => void refreshQuote(), 2500);
+    return () => { request.abort(); clearInterval(timer); };
+  }, [liveInstrumentId, replaying]);
+
+  useEffect(() => {
+    if (replaying) return;
+    const activeIds = new Set(instruments.filter(({ live_feed }) => live_feed).map(({ id }) => id));
+    const markets = JSON.parse(marketSignature) as [string, string][];
+    if (!markets.some(([id]) => activeIds.has(id))) return;
+    const timer = setInterval(() => setRefresh((value) => value + 1), 120_000);
+    return () => clearInterval(timer);
+  }, [instruments, marketSignature, replaying]);
 
   useEffect(() => {
     if (!instruments.length) return;
@@ -399,7 +429,13 @@ export default function Terminal() {
   } : effectiveBars?.coverage ?? null;
   const timeframes = instrument?.timeframes ?? [];
   const allowed = settings?.allowed_timeframes ?? timeframes;
-  const lastClose = replaying ? effectiveBars?.bars[replay! - 1]?.close : effectiveBars?.bars.at(-1)?.close;
+  const quote = liveInstrumentId && !replaying && marketQuote?.instrument_id === liveInstrumentId ? marketQuote : null;
+  const lastClose = replaying ? effectiveBars?.bars[replay! - 1]?.close : liveInstrumentId
+    ? quote?.price : effectiveBars?.bars.at(-1)?.close;
+  const sourceStatus: Message = instrument?.synthetic ? "Synthetic data" : !liveInstrumentId || replaying
+    ? "Historical data" : quote?.status === "live" ? "Live price" : quote?.price
+    ? "Last received price" : quote?.status === "unavailable" || quote?.status === "unconfigured"
+    ? "Live feed unavailable" : "Waiting for live price";
 
   return <div className="terminal" dir={locale === "fa" ? "rtl" : "ltr"}>
     <header className="global-nav">
@@ -436,8 +472,9 @@ export default function Terminal() {
         aria-pressed={current.timeframe === timeframe} aria-label={`${t("Timeframe")} ${timeframe}`}
         disabled={!allowed.includes(timeframe) || pendingSignal} onClick={() => instrument && switchMarket(instrument, timeframe)}>{timeframe}</button>)}</div>
       <div className="market-source">
-        {instrument && <span className={instrument.synthetic ? "badge amber" : "badge connected"}><span />{t(instrument.synthetic ? "Synthetic data" : "Read-only data")}</span>}
-        <span className="source-time" dir="ltr">{displayTime(last)}</span>
+        {instrument && <span className={quote?.status === "live" || !instrument.synthetic && !liveInstrumentId ? "badge connected" : "badge amber"}>
+          <span />{t(sourceStatus)}</span>}
+        <span className="source-time" dir="ltr">{displayTime(replaying || !liveInstrumentId ? last : quote?.observed_at)}</span>
         <IconButton icon={RefreshCw} label={t("Refresh data")} onClick={() => setRefresh((value) => value + 1)} disabled={replaying} />
       </div>
     </div>
@@ -504,6 +541,7 @@ export default function Terminal() {
                   aria-label={`${t("Select chart")} ${index + 1}`}>{index + 1}</button>}
                 {entry && visible.length > 0 ? <MarketChart bars={visible} instrument={entry} setup={visibleSetup} indicators={reads?.values ?? []}
                   active={selected} onPointer={selected ? draw : () => switchChart(index)} snap={snap} preview={selected ? chartAction.preview : null}
+                  livePrice={entry.id === quote?.instrument_id && quote.status === "live" ? quote.price : undefined}
                   fit={selected ? fit : 0} t={t} syncTime={syncTime} onCrosshair={onCrosshair} />
                   : <div className="chart-empty"><CandlestickChart size={29} /><p>{diagnostic || (tape || loaded && !entry ? t("No observations") : t("Fetching chart…"))}</p></div>}
                 {reads?.errors.length ? <div className="chart-error" role="status">{t("Indicator unavailable")} · {reads.errors.join(" · ")}</div> : null}
