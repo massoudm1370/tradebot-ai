@@ -151,7 +151,7 @@ function priceSeries(chart: IChartApi, style: ChartSetup["style"]): ChartSeries 
   return chart.addSeries(CandlestickSeries, { upColor: rising, downColor: falling, wickUpColor: rising, wickDownColor: falling, borderVisible: false });
 }
 
-export default function MarketChart({ bars, instrument, setup, indicators, active, onPointer, snap, preview, fit, t, syncTime, onCrosshair }: {
+export default function MarketChart({ bars, instrument, setup, indicators, active, onPointer, snap, preview, fit, t, syncTime, onCrosshair, livePrice }: {
   bars: Bar[];
   instrument: Instrument;
   setup: ChartSetup;
@@ -164,6 +164,7 @@ export default function MarketChart({ bars, instrument, setup, indicators, activ
   t: Translator;
   syncTime: number | null;
   onCrosshair: (time: number | null) => void;
+  livePrice?: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const api = useRef<IChartApi | null>(null);
@@ -311,6 +312,14 @@ export default function MarketChart({ bars, instrument, setup, indicators, activ
         axisLabelVisible: true, lineWidth: 1, lineStyle: LineStyle.Dashed }));
     }
   }, [setup.drawings, setup.signal, preview, t, setup.style, instrument.id, setup.timeframe]);
+
+  useLayoutEffect(() => {
+    const primary = price.current;
+    if (!primary || !livePrice) return;
+    const line = primary.createPriceLine({ price: Number(livePrice), color: "#5dacf6",
+      title: t("Live price"), axisLabelVisible: true, lineWidth: 1, lineStyle: LineStyle.Dotted });
+    return () => { if (primary === price.current) primary.removePriceLine(line); };
+  }, [livePrice, t, setup.style, instrument.id, setup.timeframe]);
 
   useLayoutEffect(() => {
     if (active || !api.current || !price.current) return;

@@ -11,6 +11,16 @@ export type Instrument = {
   timeframes: string[];
   synthetic: boolean;
   source: string;
+  live_feed?: boolean;
+  training_archive?: boolean;
+};
+
+export type MarketQuote = {
+  instrument_id: string;
+  source: string;
+  status: "live" | "stale" | "waiting" | "unavailable" | "unconfigured";
+  price?: string;
+  observed_at?: number;
 };
 
 export type Bar = {

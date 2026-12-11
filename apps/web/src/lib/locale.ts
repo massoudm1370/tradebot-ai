@@ -1,6 +1,9 @@
 const fa = {
   Terminal: "ترمینال", Research: "پژوهش", Companions: "افزونه‌ها", Settings: "تنظیمات",
   "Paper only": "فقط شبیه‌سازی", "Synthetic data": "دادهٔ ساختگی", "Read-only data": "دادهٔ فقط‌خواندنی",
+  "Live price": "قیمت زنده", "Last received price": "آخرین قیمت دریافتی",
+  "Waiting for live price": "در انتظار قیمت زنده", "Live feed unavailable": "فید زنده در دسترس نیست",
+  "Historical data": "دادهٔ تاریخی", "Select the historical XAU/USD market to train.": "برای آموزش، بازار تاریخی XAU/USD را انتخاب کنید.",
   "Market unavailable": "دادهٔ بازار در دسترس نیست", "Loading markets…": "در حال دریافت بازارها…",
   "Search markets": "جست‌وجوی بازار", "Search symbol, venue or contract": "جست‌وجوی نماد، بازار یا قرارداد",
   "No matching markets": "بازار مطابق جست‌وجو پیدا نشد", "Watchlist": "دیده‌بان",

@@ -2,6 +2,34 @@
 
 TradeBot reads stored, closed OHLCV bars. The built-in BTC-USD, ETH-USD, SPY and EUR-USD fixtures have `demo:` identities, a `synthetic: true` flag and a fixed end date for repeatable replay. The synthetic timeframes are independent research fixtures. Imported data has a separate identity and never upgrades the demo feed to live.
 
+## Live display and the gold training archive
+
+The live display uses Twelve Data for XAU/USD, BTC/USD, ETH/USD, SPY and EUR/USD. It streams price events to the API and refreshes closed provider candles separately. The market bar marks a quote stale when the connection drops or the price event is more than two minutes old. Missing volume in live FX or commodity candles is represented as zero for chart compatibility. Live subscriptions and data access depend on the account plan. See the [Twelve Data streaming documentation](https://twelvedata.com/docs/websocket/websocket-getting-started).
+
+The training archive uses the OANDA v20 XAU/USD midpoint candle endpoint. Its volume is the number of price updates during the candle. The importer stores OHLC and tick counts as decimal strings, aligns bars to UTC and records candle close times. Research in real-data mode accepts a stored XAU/USD archive. The current interactive model fits on up to 3,600 recent labelled examples per experiment even when there is more history in SQLite.
+
+With Docker Desktop running, open the repository in VS Code. Set these entries in the repository's local `.env` file alongside any existing settings. Use account credentials that are entitled to the requested market data.
+
+```dotenv
+TRADEBOT_REAL_DATA_ONLY=1
+TRADEBOT_TWELVE_DATA_KEY=
+TRADEBOT_OANDA_ENVIRONMENT=practice
+TRADEBOT_OANDA_TOKEN=
+```
+
+Set the environment to `live` for an OANDA live token. A key for Twelve Data enables the real-data market selector automatically. `TRADEBOT_REAL_DATA_ONLY=1` also keeps that selector in real-data mode if the live key is absent. The credentials stay in the API container. The web app receives market data and feed status.
+
+In the Windows TradeBot Compose project, rebuild, then import the five timeframes into the existing volume.
+
+```powershell
+docker compose -p tradebot-ai-main up --build --wait
+docker compose -p tradebot-ai-main exec -T api python -m tradebot.market_cli --db /var/lib/tradebot/market.sqlite3 gold-backfill
+```
+
+The command requests a rolling ten-calendar-year window. Each imported page commits its data and resume cursor together. Run the same command again to continue after a connection failure. Use `--start` and `--end` with explicit UTC timestamps to pin a research window, or `--timeframe 5m` for a smaller verification. Use `--recheck` to fetch the requested range again and check it against existing immutable bars.
+
+The JSON summary gives the first and last stored close, the actual bar count and the gaps inside each requested series. The cadence gap count includes scheduled closures. Check coverage against the requested dates and your provider's market calendar. Empty provider windows are reported and missing bars are left empty. In the browser, reload the market selector and choose the OANDA XAU/USD entry to train. For account and entitlement details, see the [OANDA v20 introduction](https://developer.oanda.com/rest-live-v20/introduction/) and [candle data definitions](https://developer.oanda.com/rest-live-v20/instrument-df/).
+
 | Data source | Available workflow | Recorded evidence |
 | --- | --- | --- |
 | Binance Spot public data | Registered instrument metadata, historical REST OHLCV, closed WebSocket candles and a REST quote snapshot | Exchange symbol, price and quantity increments, close time, public source and dataset bounds |

@@ -438,9 +438,27 @@ class MarketStore:
             """, (instrument_id, timeframe, requested_start)).fetchone()
         return max(requested_start, next_start or requested_start)
 
+    def archive_summary(self, instrument_id: str, timeframe: str, *, start: int, end: int) -> dict:
+        """Measure available closed bars and cadence gaps, including scheduled closures."""
+        step = timeframe_seconds(timeframe)
+        with self._connection() as db:
+            count, first, last, gaps, largest = db.execute("""
+                WITH series AS (
+                    SELECT time, time - lag(time) OVER (ORDER BY time) AS elapsed
+                    FROM market_bars
+                    WHERE instrument_id=? AND timeframe=? AND time BETWEEN ? AND ?
+                )
+                SELECT count(*), min(time), max(time),
+                    count(CASE WHEN elapsed > ? THEN 1 END), max(elapsed)
+                FROM series
+            """, (instrument_id, timeframe, start, end, step)).fetchone()
+        return {"count": count, "first": first, "last": last, "gaps_including_closures": gaps,
+                "longest_interval_seconds": largest}
+
     def import_bars(self, instrument_id: str, timeframe: str, rows: Iterable[Mapping], *, source: str,
                     license: str, adjustment: str = "unknown", requested_start: int | str | None = None,
-                    import_sha: str | None = None, backfill_page: bool = False) -> dict:
+                    import_sha: str | None = None, backfill_page: bool = False,
+                    include_coverage: bool = True) -> dict:
         instrument = self.instrument(instrument_id)
         if instrument["synthetic"]:
             raise ValueError("Synthetic fixtures cannot be replaced or mixed with imported bars")
@@ -513,8 +531,10 @@ class MarketStore:
                     ON CONFLICT(instrument_id, timeframe, requested_start) DO UPDATE
                     SET next_start=max(market_backfills.next_start, excluded.next_start)
                 """, (*key, start, normalized[-1][0] + 1))
-        return {"inserted": written, "duplicates": len(normalized) - written, "import_sha": import_sha,
-                "coverage": self.coverage(instrument_id, timeframe)}
+        result = {"inserted": written, "duplicates": len(normalized) - written, "import_sha": import_sha}
+        if include_coverage:
+            result["coverage"] = self.coverage(instrument_id, timeframe)
+        return result
 
     def coverage(self, instrument_id: str, timeframe: str) -> dict:
         step = timeframe_seconds(timeframe)

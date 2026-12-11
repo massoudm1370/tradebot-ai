@@ -34,10 +34,12 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _get(url: str, query: Mapping | None = None):
+def _get(url: str, query: Mapping | None = None, *, headers: Mapping | None = None):
     if query:
         url = f"{url}?{urlencode(query)}"
-    request = Request(url, method="GET", headers={"Accept": "application/json", "User-Agent": "TradeBot-Research/0.1"})
+    request = Request(url, method="GET", headers={
+        "Accept": "application/json", "User-Agent": "TradeBot-Research/0.1", **(headers or {}),
+    })
     try:
         with build_opener(NoRedirect).open(request, timeout=8) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)

@@ -439,7 +439,10 @@ export function ResearchPanel({ t, instrument, timeframe, asOf, ready }: { t: Tr
     </section>}
     <section className="study-result">
       <div className="section-title"><h2>{t("Training experiments")}</h2><button className="secondary title-end" type="button"
-        disabled={!instrument || pending} onClick={() => void run(true)}>{t("Run experiment")}</button></div>
+        disabled={!instrument || pending || !(instrument.training_archive || instrument.synthetic)}
+        onClick={() => void run(true)}>{t("Run experiment")}</button></div>
+      {instrument && !instrument.training_archive && !instrument.synthetic &&
+        <p className="muted">{t("Select the historical XAU/USD market to train.")}</p>}
       {modelRows.length ? <RecordTable rows={modelRows} t={t} /> : <p className="muted">{t("No saved experiments")}</p>}
     </section>
   </div>;
